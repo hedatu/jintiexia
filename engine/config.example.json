@@ -1,0 +1,33 @@
+{
+  "vault_dir": "~/Documents/Obsidian Vault",
+  "inbox_subdir": "00-Inbox",
+  "obsidian_vault_name": "Obsidian Vault",
+  "auto_open_note": false,
+
+  "deepseek_key_file": "~/.config/jintiexia/deepseek.key",
+  "deepseek_model": "deepseek-chat",
+  "deepseek_base": "https://api.deepseek.com",
+  "fallback_models": [],
+
+  "proxy": "",
+  "proxy_overseas": true,
+
+  "subtitle_first": true,
+  "whisper_fallback": true,
+  "asr_model": "small",
+  "asr_url": "",
+
+  "ocr_bin": "bin/ocr",
+  "tag": "剪贴侠",
+  "dedupe": true,
+  "backlinks": true,
+  "daily_append": true,
+
+  "min_article_chars": 250,
+  "log_max_bytes": 5242880,
+  "log_keep": 3,
+
+  "http_port": 8765,
+  "http_token": "",
+  "template": ""
+}

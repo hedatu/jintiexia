@@ -1,0 +1,45 @@
+# macOS
+.DS_Store
+*.swp
+*.swo
+
+# 构建产物
+*.app/
+bin/ocr
+
+# 本地运行状态（含个人数据，绝不提交）
+app.log
+engine.log
+queue.out.log
+queue.err.log
+sync.out.log
+sync.err.log
+launchd.out.log
+launchd.err.log
+queue.json
+queue_status.json
+later.json
+mode.json
+badge_position.json
+auto_last.txt
+*.db
+*.db-shm
+*.db-wal
+
+# 个人配置与凭据
+engine/config.json
+*.key
+*.pem
+.env
+backup-notes/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# 笔记与产出
+*.md.bak
+docs/sample-notes/

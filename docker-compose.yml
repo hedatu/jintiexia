@@ -1,0 +1,20 @@
+services:
+  jintiexia:
+    build: .
+    image: jintiexia:latest
+    container_name: jintiexia
+    restart: unless-stopped
+    ports: ["8765:8765"]
+    environment:
+      - DEEPSEEK_API_KEY=${DEEPSEEK_API_KEY}
+      - DEEPSEEK_MODEL=${DEEPSEEK_MODEL:-deepseek-chat}
+      - VAULT_DIR=/vault
+      - HTTP_PORT=8765
+      - HTTP_TOKEN=${HTTP_TOKEN:-}
+      - ASR_URL=${ASR_URL:-}
+      - PROXY=${PROXY:-}
+    volumes:
+      - ./vault:/vault
+      - jintiexia-cache:/root/.cache
+volumes:
+  jintiexia-cache:
