@@ -28,7 +28,9 @@ enum Cfg {
             if !p.isEmpty { return URL(fileURLWithPath: p) }
         }
         if FileManager.default.fileExists(atPath: dir.appendingPathComponent("engine/jintiexia.py").path) { return dir }
-        return URL(fileURLWithPath: "~/Desktop/剪贴侠")
+        // 兜底：假设仓库就在 ~/Desktop/剪贴侠（~ 必须手动展开，fileURLWithPath 不认）
+        return FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Desktop/剪贴侠")
     }
     static var engine: URL { projectRoot.appendingPathComponent("engine/jintiexia.py") }
     static var logFile: URL { projectRoot.appendingPathComponent("app.log") }
@@ -184,7 +186,47 @@ enum Detector {
         return u.isEmpty ? nil : u
     }
 
+    /// 无人值守自动跑的白名单：只有这些自媒体平台才无确认自动抓
+    static func isSelfMedia(_ p: Platform) -> Bool {
+        switch p {
+        case .x, .bilibili, .youtube, .douyin, .xiaohongshu, .kuaishou,
+             .wechat, .weibo, .podcast, .vimeo, .ted, .dedao, .dedaoLive, .zhihu:
+            return true
+        default:
+            return false
+        }
+    }
+
+    /// 本机 / 局域网地址：不该亮灯，也不该被当成"要收藏的内容"
+    static func isPrivateURL(_ url: String) -> Bool {
+        let low = url.lowercased()
+        if low.hasPrefix("javascript:") || low.hasPrefix("data:")
+            || low.hasPrefix("about:") || low.hasPrefix("chrome:") || low.hasPrefix("mailto:") {
+            return true
+        }
+        // 本地文件（图片/视频）是支持的功能
+        if low.hasPrefix("file://") { return false }
+        guard low.hasPrefix("http://") || low.hasPrefix("https://") else { return false }
+        guard let host = URL(string: url)?.host?.lowercased(), !host.isEmpty else { return true }
+        if host == "localhost" || host == "::1" || host.hasPrefix("127.") || host == "0.0.0.0" {
+            return true
+        }
+        if host.hasSuffix(".local") || host.hasSuffix(".lan") || host.hasSuffix(".home") {
+            return true
+        }
+        let parts = host.split(separator: ".").compactMap { Int($0) }
+        if parts.count == 4 {
+            let a = parts[0], b = parts[1]
+            if a == 10 || a == 127 || a == 0 { return true }
+            if a == 192 && b == 168 { return true }
+            if a == 172 && (16...31).contains(b) { return true }
+            if a == 169 && b == 254 { return true }
+        }
+        return false
+    }
+
     static func classify(_ url: String) -> Platform {
+        if isPrivateURL(url) { return .none }      // 局域网/本机：一律不认
         if hit(imageRE, url) { return .image }
         if hit(videoFileRE, url) { return .video }
         for (p, r) in rules where hit(r, url) { return p }
@@ -293,6 +335,15 @@ final class Model: ObservableObject {
         autoModeActive = true
         lastAutoClip = lastClip
         let d = detected
+        // 只自动跑自媒体平台；普通网页/未知链接不自动抓（避免误触发）
+        guard Detector.isSelfMedia(d.platform) else {
+            autoRunning = false
+            autoModeActive = false
+            logLine("无人值守跳过 | 平台=\(d.platform.rawValue) 不属于自媒体平台 | 目标=\(d.url ?? "(无)")",
+                    level: "AUTO", site: "autoRun")
+            phase = .idle
+            return
+        }
         logLine("无人值守触发 | 平台=\(d.platform.rawValue) | 目标=\(d.url ?? "(图片)") | 无确认直接入队",
                 level: "AUTO", site: "autoRun")
         // 进入 running：月全食进度会一直显示到处理完成

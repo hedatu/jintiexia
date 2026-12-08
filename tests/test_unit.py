@@ -16,6 +16,37 @@ import subtitles as S  # noqa: E402
 import jintiexia as J  # noqa: E402
 
 
+class TestPrivateURL(unittest.TestCase):
+    """本机/局域网地址不该被识别成内容（用户复制 http://192.168.0.53 被误抓）。"""
+
+    def test_private_ips(self):
+        import platforms as P
+        for u in ["http://192.168.0.53", "http://192.168.1.1:8080",
+                  "http://10.0.0.5", "https://172.16.3.4", "http://127.0.0.1",
+                  "http://localhost:8765/ingest", "http://myhome.local",
+                  "http://169.254.1.1"]:
+            self.assertTrue(P.is_private_url(u), u)
+            self.assertEqual(P.platform_of(u), "private", u)
+
+    def test_public_still_ok(self):
+        import platforms as P
+        for u in ["https://x.com/a/status/123456",
+                  "https://mp.weixin.qq.com/s/x",
+                  "https://www.bilibili.com/video/BV1xx",
+                  "https://sspai.com/post/1"]:
+            self.assertFalse(P.is_private_url(u), u)
+
+    def test_local_file_is_not_private(self):
+        import platforms as P
+        self.assertFalse(P.is_private_url("file:///tmp/shot.png"))
+        self.assertEqual(P.platform_of("file:///tmp/shot.png"), "localmedia")
+
+    def test_non_http_scheme(self):
+        import platforms as P
+        for u in ["javascript:void(0)", "data:text/html,x", "mailto:a@b.c"]:
+            self.assertTrue(P.is_private_url(u), u)
+
+
 class TestPlatform(unittest.TestCase):
     def test_each_platform(self):
         cases = [

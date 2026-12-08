@@ -533,6 +533,13 @@ def append_daily(target: Path, rec: dict, cfg: dict) -> None:
 def run_ingest(url: str, cfg: dict | None = None, *, raw: str = "") -> dict:
     cfg = cfg or load_cfg()
     t0 = time.time()
+
+    # 本机 / 局域网地址直接拒绝（用户反馈：复制 http://192.168.0.53 被当成文章抓了）
+    if P.is_private_url(url):
+        common.log(f"[skip] 本机/局域网地址，跳过：{url}")
+        return {"ok": False, "platform": "private", "url": url,
+                "error": "这是本机或局域网地址，不是需要收藏的内容，已跳过。"}
+
     platform = P.platform_of(url)
     _report("running", 8, "开始抓取")
 

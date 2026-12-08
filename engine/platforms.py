@@ -38,6 +38,67 @@ RULES: list[tuple[str, re.Pattern]] = [
 ]
 
 MEDIA_EXT = re.compile(r"\.(mp4|mov|mkv|webm|m4v|avi|mp3|m4a|wav|flac|m3u8)(\?|$|\s)", re.I)
+
+# 需要处理的自媒体平台（白名单）。其余（如普通网页）默认不自动跑。
+SELF_MEDIA = {
+    "x", "youtube", "bilibili", "bilibili_audio", "wechat", "xiaohongshu",
+    "douyin", "kuaishou", "dedao", "dedao_live", "vimeo", "ted", "podcast",
+    "weibo", "zhihu",
+}
+
+# 本机 / 局域网地址：这类链接不该被当成"要收藏的内容"
+_LOCAL_HOSTS = re.compile(r"^(localhost|127\.|0\.0\.0\.0|::1|\[::1\])", re.I)
+_LOCAL_HOST_SUFFIX = re.compile(r"\.(local|lan|localdomain|home)$", re.I)
+
+
+def is_private_url(url: str) -> bool:
+    """判断是不是本机/局域网地址（不该抓、也不该亮灯）。
+
+    覆盖：
+      - file:// / javascript: / data: 这类非 http 协议
+      - localhost / 127.* / ::1
+      - 192.168.* / 10.* / 172.16–31.* / 169.254.*
+      - *.local / *.lan 这类局域网域名
+    用户 2026-07-08 反馈：复制了 http://192.168.0.53 被当成文章去抓，还失败了。
+    """
+    if not url:
+        return True
+    u = url.strip()
+    low = u.lower()
+    # 本地文件（图片/视频）是支持的功能，不算私有链接
+    if low.startswith("file://"):
+        return False
+    if low.startswith(("javascript:", "data:", "about:", "chrome:", "mailto:")):
+        return True
+    if not low.startswith(("http://", "https://")):
+        return False        # 其它协议不在判定范围（交给上层处理）
+    try:
+        host = (urlparse(u).hostname or "").lower()
+    except Exception:
+        return False
+    if not host:
+        return True
+    if _LOCAL_HOSTS.match(host):
+        return True
+    if _LOCAL_HOST_SUFFIX.search(host):
+        return True
+    # 私有 IPv4 段
+    m = re.match(r"^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$", host)
+    if m:
+        a, b = int(m.group(1)), int(m.group(2))
+        if a == 10:
+            return True                       # 10.0.0.0/8
+        if a == 127:
+            return True
+        if a == 169 and b == 254:
+            return True                       # 链路本地
+        if a == 192 and b == 168:
+            return True                       # 家用网段
+        if a == 172 and 16 <= b <= 31:
+            return True                       # Docker / 内网
+        if a == 0:
+            return True
+    return False
 IMAGE_EXT = re.compile(r"\.(png|jpg|jpeg|gif|webp|heic|bmp)(\?|$|\s)", re.I)
 
 
@@ -49,9 +110,11 @@ def host_of(url: str) -> str:
 
 
 def platform_of(url: str) -> str:
-    """返回平台名；识别不到返回 generic。"""
+    """返回平台名；识别不到返回 generic，本机/局域网地址返回 private。"""
     if not url:
         return "none"
+    if is_private_url(url):
+        return "private"
     if url.startswith("file://"):
         return "localmedia"
     if IMAGE_EXT.search(url):
