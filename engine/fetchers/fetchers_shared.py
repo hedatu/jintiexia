@@ -209,6 +209,31 @@ def _wechat_images(html: str) -> list[str]:
                 seen.add(u); out.append(u)
     return out
 
+# 项目根目录（engine/ 的上一级），用于把相对路径解析成绝对路径
+_ROOT = Path(__file__).resolve().parents[2]
+
+
+def _resolve_ocr_bin(cfg: dict) -> Path | None:
+    """把 ocr_bin 解析成真实存在的路径。
+
+    配置里可能是相对路径（推荐，换机器不用改），也可能是历史遗留的绝对路径。
+    绝对路径在新机器上通常不存在 —— 静默退到 tesseract 会让人以为 OCR 坏了，
+    所以这里兜底到项目自带的 bin/ocr。
+    """
+    raw = (cfg.get("ocr_bin") or "bin/ocr").strip()
+    candidates = []
+    p = Path(raw)
+    candidates.append(p if p.is_absolute() else _ROOT / p)
+    candidates.append(_ROOT / "bin" / "ocr")          # 兜底
+    for c in candidates:
+        try:
+            if c.exists() and c.is_file():
+                return c
+        except Exception:
+            continue
+    return None
+
+
 def _ocr(img: Path, cfg: dict) -> str:
     """OCR 三级：本机 Vision 二进制（macOS）→ tesseract（Linux/NAS）→ 空。
 
@@ -216,8 +241,8 @@ def _ocr(img: Path, cfg: dict) -> str:
     tesseract-ocr-chi-sim 作为替代。
     """
     # 1) macOS Vision（快、准、不联网）
-    exe = Path(cfg.get("ocr_bin") or "")
-    if exe.exists():
+    exe = _resolve_ocr_bin(cfg)
+    if exe and exe.exists():
         r = subprocess.run([str(exe), str(img)], capture_output=True, text=True)
         if r.returncode == 0 and r.stdout.strip():
             return r.stdout.strip()

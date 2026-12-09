@@ -5,6 +5,26 @@ import plistlib, os, pathlib, sys
 ROOT = pathlib.Path(__file__).resolve().parent
 APP = ROOT / "剪贴侠.app" / "Contents" / "MacOS" / "剪贴侠"
 
+def _launch_path() -> str:
+    """给 LaunchAgent 用的 PATH。
+
+    不能写死用户名：Intel Mac 的 brew 在 /usr/local/bin，
+    Apple Silicon 在 /opt/homebrew/bin，两个都得带上。
+    """
+    import glob
+    parts = [
+        os.path.expanduser("~/.local/bin"),
+        "/opt/homebrew/bin", "/opt/homebrew/sbin",
+        "/usr/local/bin", "/usr/local/sbin",
+        "/usr/bin", "/bin", "/usr/sbin", "/sbin",
+    ]
+    # 有些用户的 python3 在 pyenv / asdf 下
+    for extra in glob.glob(os.path.expanduser("~/.pyenv/shims")) + \
+                 glob.glob(os.path.expanduser("~/.asdf/shims")):
+        parts.insert(0, extra)
+    return ":".join(parts)
+
+
 def main():
     la = pathlib.Path.home() / "Library/LaunchAgents"
     la.mkdir(parents=True, exist_ok=True)
