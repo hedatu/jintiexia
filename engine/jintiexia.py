@@ -40,7 +40,7 @@ CFG_DEFAULT = {
     "fallback_models": [],
     "proxy": "socks5h://127.0.0.1:7991",
     "proxy_overseas": True,
-    "asr_url": "",
+    "asr_url": "http://192.168.1.39:8799/v1/audio/transcriptions",
     "asr_model": "small",
     "whisper_fallback": True,
     "ocr_bin": str(HOME / "bin" / "ocr"),
@@ -103,6 +103,15 @@ def _has_ocr(rec: dict) -> bool:
     return len((rec.get("_ocr") or "").strip()) >= 120
 
 
+# 允许重复出现的标签行（代码块语言标记、分隔符等，属正常排版）
+_BENIGN_REPEATS = {
+    "plaintext", "text", "bash", "shell", "json", "python", "javascript", "js",
+    "typescript", "ts", "html", "css", "markdown", "md", "yaml", "yml", "sql",
+    "code", "```", "---", "***", "===",
+}
+# 短于这个长度的行重复出现，一律不当作复读（多为标签/序号）
+_BENIGN_MAX_LEN = 12
+
 # 死链 / 空页 / 导航残渣的特征词
 DEAD_PAGE_MARKERS = (
     "页面不存在", "页面已删除", "该页面无法访问", "链接已失效", "内容已删除",
@@ -133,13 +142,18 @@ def _content_quality(body: str, rec: dict) -> tuple[bool, str]:
     if link_junk >= 8 and link_junk * 12 > len(text.split()):
         return False, f"正文是导航残渣（{link_junk} 个空链接），不是文章内容"
 
-    # 3) 复读机：某一行重复超过 6 次
+    # 3) 复读机：整行原样重复超过 6 次
     lines = [l.strip() for l in text.splitlines() if l.strip()]
     if lines:
         from collections import Counter
-        top = Counter(lines).most_common(1)
-        if top and top[0][1] >= 6 and len(lines) >= 8:
-            return False, f"正文重复（『{top[0][0][:20]}』出现 {top[0][1]} 次），疑似页面模板"
+        for line, cnt in Counter(lines).most_common(3):
+            if cnt < 6 or len(lines) < 8:
+                break
+            # 短标签不算复读：代码块语言标记（plaintext / bash / json）、
+            # 纯符号分隔线，都是正常排版，不是页面模板
+            if line.lower() in _BENIGN_REPEATS or len(line) <= _BENIGN_MAX_LEN:
+                continue
+            return False, f"正文重复（『{line[:20]}』出现 {cnt} 次），疑似页面模板"
 
     return True, ""
 
@@ -345,14 +359,28 @@ def transcribe(rec: dict, cfg: dict) -> list[dict]:
     return []
 
 
+# 远程 ASR 熔断：不可达后 10 分钟内不再探测，避免每条链接都白等 6 秒
+_ASR_DOWN = {"at": 0.0, "url": "", "reason": ""}
+_ASR_COOLDOWN = 600.0
+
+
 def _asr_remote(mp3: Path, cfg: dict, dur: float, platform: str | None) -> list[dict]:
     url = cfg.get("asr_url")
     if not url:
         raise RuntimeError("未配置 asr_url")
+
+    # 熔断：同一地址刚失败过就直接跳过，不再等超时
+    now = time.time()
+    if _ASR_DOWN["url"] == url and (now - _ASR_DOWN["at"]) < _ASR_COOLDOWN:
+        left = int(_ASR_COOLDOWN - (now - _ASR_DOWN["at"]))
+        raise RuntimeError(f"熔断中（{left}s 后重试）：{_ASR_DOWN['reason']}")
+
     import urllib.request
     try:
-        urllib.request.urlopen(url.rsplit("/", 1)[0] + "/health", timeout=6).read()
+        urllib.request.urlopen(url.rsplit("/", 1)[0] + "/health", timeout=3).read()
+        _ASR_DOWN["url"] = ""      # 恢复
     except Exception as e:
+        _ASR_DOWN.update({"at": now, "url": url, "reason": str(e)})
         raise RuntimeError(f"健康检查失败 {e}")
     import subprocess, tempfile
     cues, t, step, i = [], 0.0, 1200, 0

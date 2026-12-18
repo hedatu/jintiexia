@@ -160,7 +160,17 @@ def http_text(url: str, proxy: str | None, *, timeout: int = 60, headers: dict |
     return r.stdout if binary else r.stdout.decode("utf-8", "replace")
 
 
+# 同一进程内同一条 URL 的 yt-dlp 结果缓存（含失败）。
+# 一条 X 文章会先后被 fetch_x 和 subtitles.try_x 各调一次 yt-dlp，
+# 每次失败要等 ~2.5 秒；缓存后第二次直接返回，省一半等待。
+_YTDLP_CACHE: dict[tuple[str, str | None], dict | None] = {}
+
+
 def yt_dlp_json(url: str, proxy: str | None) -> dict | None:
+    key = (url, proxy)
+    if key in _YTDLP_CACHE:
+        return _YTDLP_CACHE[key]
+
     cmd = [which("yt-dlp"), "-j", "--no-warnings", "--user-agent", UA]
     p2 = ytdlp_proxy(proxy)
     if p2:
@@ -170,10 +180,14 @@ def yt_dlp_json(url: str, proxy: str | None) -> dict | None:
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=240)
         if r.returncode != 0:
             log(f"[yt-dlp] {url[:60]} 失败: {r.stderr.strip()[-150:]}")
+            _YTDLP_CACHE[key] = None
             return None
-        return json.loads(r.stdout.strip().splitlines()[-1])
+        data = json.loads(r.stdout.strip().splitlines()[-1])
+        _YTDLP_CACHE[key] = data
+        return data
     except Exception as e:
         log(f"[yt-dlp] 异常: {e}")
+        _YTDLP_CACHE[key] = None
         return None
 
 

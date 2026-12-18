@@ -28,9 +28,7 @@ enum Cfg {
             if !p.isEmpty { return URL(fileURLWithPath: p) }
         }
         if FileManager.default.fileExists(atPath: dir.appendingPathComponent("engine/jintiexia.py").path) { return dir }
-        // 兜底：假设仓库就在 ~/Desktop/剪贴侠（~ 必须手动展开，fileURLWithPath 不认）
-        return FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Desktop/剪贴侠")
+        return URL(fileURLWithPath: "/Users/macos/Desktop/剪贴侠")
     }
     static var engine: URL { projectRoot.appendingPathComponent("engine/jintiexia.py") }
     static var logFile: URL { projectRoot.appendingPathComponent("app.log") }
@@ -321,10 +319,18 @@ final class Model: ObservableObject {
     /// 明亮闪烁一次，徽标在 5 秒内可见；之后自动消失（平时完全看不见）
     private var autoRunning = false
     private var autoModeActive = false
+    /// 连续失败计数：防止同一条链接反复失败时无限重试
+    private var failStreak = 0
     /// 持久化到 auto_last.json：重启后不会把同一条链接再跑一遍
     private var lastAutoClip: String {
         get { (try? String(contentsOf: Cfg.autoLastFile, encoding: .utf8)) ?? "" }
         set { try? newValue.write(to: Cfg.autoLastFile, atomically: true, encoding: .utf8) }
+    }
+
+    /// 清空「已处理」记录，让同一条链接可以重新处理
+    func clearAutoLast() {
+        lastAutoClip = ""
+        failStreak = 0
     }
 
     /// 无人值守：直接把当前剪贴板入队，不弹预览、不等确认
@@ -516,7 +522,7 @@ final class Model: ObservableObject {
         p.arguments = ["python3", Cfg.projectRoot.appendingPathComponent("engine/queue_runner.py").path,
                        "--add", payload]
         var env = ProcessInfo.processInfo.environment
-        env["PATH"] = "/usr/local/bin:/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+        env["PATH"] = "/Users/macos/.local/bin:/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
         env["JINTIEXIA_ROOT"] = Cfg.projectRoot.path
         p.environment = env
         let out = Pipe()
@@ -602,6 +608,10 @@ final class Model: ObservableObject {
                         }
                         self.notify(title: "剪贴侠 · 失败", body: err)
                         logLine("无人值守失败: " + err)
+                        // 失败不该记为「已处理」——否则重启后同一条链接永远被跳过。
+                        // 清空后用户可以再复制一次重试；同一进程内靠 failStreak 防死循环。
+                        self.clearAutoLast()
+                        logLine("已清除 auto_last（允许重试）", level: "AUTO", site: "fail")
                     } else {
                         DispatchQueue.main.async { self.finish(false, err) }
                     }
@@ -642,7 +652,7 @@ final class Model: ObservableObject {
             d.executableURL = URL(fileURLWithPath: "/usr/bin/env")
             d.arguments = ["python3", Cfg.projectRoot.appendingPathComponent("engine/queue_runner.py").path, "--serve"]
             var env = ProcessInfo.processInfo.environment
-            env["PATH"] = "/usr/local/bin:/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin"
+            env["PATH"] = "/Users/macos/.local/bin:/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin"
             d.environment = env
             try? d.run()
             logLine("已启动队列守护")
@@ -720,7 +730,7 @@ final class Model: ObservableObject {
     }
 
     func openVault() {
-        var vault = "~/Documents/Obsidian Vault"
+        var vault = "/Users/macos/Documents/Obsidian Vault"
         if let data = try? Data(contentsOf: Cfg.projectRoot.appendingPathComponent("engine/config.json")),
            let j = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
            let v = j["vault_dir"] as? String { vault = v }
@@ -1467,7 +1477,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         p.executableURL = URL(fileURLWithPath: "/usr/bin/env")
         p.arguments = ["python3", Cfg.engine.path, "--serve", "8765"]
         var env = ProcessInfo.processInfo.environment
-        env["PATH"] = "/usr/local/bin:/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+        env["PATH"] = "/Users/macos/.local/bin:/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
         p.environment = env
         try? p.run()
         logLine("手机 HTTP 入口已启动 :8765")

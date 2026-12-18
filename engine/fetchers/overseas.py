@@ -25,6 +25,8 @@ def fetch_x(url: str, cfg: dict) -> dict:
     """X 帖：解析 master m3u8 取 X 自动字幕（零成本、逐词时间戳）；无字幕再转写。"""
     rec = _empty("x", "video", url, url)
     proxy = _proxy(cfg, "x")
+    # 注：X 的文章跳转是 JS 客户端跳转，curl 探测不到 /i/article/，
+    # 只能靠 yt-dlp 报 Unsupported URL 才知道。已把 yt-dlp 重试降到 1 次。
     meta = yt_dlp_json(url, proxy)
     if not meta:
         # 可能是 X 的「文章」(article)：yt-dlp 只认视频，且会跳到登录页。
