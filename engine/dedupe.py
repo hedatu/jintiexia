@@ -34,6 +34,7 @@ TRACKING_PARAMS = {
     "share_medium", "share_plat", "share_session_id", "share_tag", "bbid",
     "is_story_h5", "plat_id", "unique_k", "csource", "from_source",
     "spmid_str", "up_id", "share_from", "bili_search", "from_spm_id",
+    "timestamp", "ts", "trackid", "track_id",
 }
 
 _lock = threading.Lock()

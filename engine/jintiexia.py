@@ -40,7 +40,8 @@ CFG_DEFAULT = {
     "fallback_models": [],
     "proxy": "socks5h://127.0.0.1:7991",
     "proxy_overseas": True,
-    "asr_url": "http://192.168.1.39:8799/v1/audio/transcriptions",
+    "asr_url": "",
+    "asr_token_file": "~/.config/jintiexia/tmt.token",
     "asr_model": "small",
     "whisper_fallback": True,
     "ocr_bin": str(HOME / "bin" / "ocr"),
@@ -340,7 +341,7 @@ def transcribe(rec: dict, cfg: dict) -> list[dict]:
     try:
         cues = _asr_remote(Path(mp3), cfg, dur, platform)
         if cues:
-            common.log(f"[asr] 远程 SenseVoice {len(cues)} 段")
+            common.log(f"[asr] 远程转写 {len(cues)} 段")
             return cues
     except Exception as e:
         common.log(f"[warn] 远程 ASR 不可用：{e}")
@@ -359,9 +360,145 @@ def transcribe(rec: dict, cfg: dict) -> list[dict]:
     return []
 
 
-# 远程 ASR 熔断：不可达后 10 分钟内不再探测，避免每条链接都白等 6 秒
+# 远程 ASR 熔断：不可达后 10 分钟内不再探测，避免每条链接都白等
 _ASR_DOWN = {"at": 0.0, "url": "", "reason": ""}
 _ASR_COOLDOWN = 600.0
+
+
+def _lan_opener():
+    """绕开 macOS 系统代理的 opener。
+
+    macOS 系统代理开着时 urllib 会把局域网请求也发给 127.0.0.1:10808，
+    代理回 503，导致「健康检查失败 HTTP Error 503」的假象。
+    远程 ASR 在局域网内，必须直连。
+    """
+    import urllib.request
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def _asr_token(cfg: dict) -> str:
+    """读 TMT 网关 token（~/.config/jintiexia/tmt.token，0600）。"""
+    import os
+    tok = os.environ.get("JINTIEXIA_ASR_TOKEN") or ""
+    if tok:
+        return tok.strip()
+    f = cfg.get("asr_token_file") or os.path.expanduser("~/.config/jintiexia/tmt.token")
+    try:
+        return Path(os.path.expanduser(f)).read_text(encoding="utf-8").strip()
+    except Exception:
+        return ""
+
+
+def _asr_health_url(url: str) -> str:
+    """TMT 网关：/api/audio/transcribe → 源站 /health；旧 SenseVoice：同级 /health。"""
+    from urllib.parse import urlsplit
+    u = urlsplit(url)
+    if "/api/audio/" in url:
+        return f"{u.scheme}://{u.netloc}/health"
+    return url.rsplit("/", 1)[0] + "/health"
+
+
+def _multipart(fields: dict, files: dict) -> tuple[str, bytes]:
+    """构造 multipart/form-data（files: name -> (filename, bytes, content_type)）。"""
+    import uuid
+    boundary = "----jtx" + uuid.uuid4().hex
+    out = bytearray()
+    for k, v in fields.items():
+        out += f'--{boundary}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode()
+    for k, (fn, data, ct) in files.items():
+        out += (f'--{boundary}\r\nContent-Disposition: form-data; name="{k}"; '
+                f'filename="{fn}"\r\nContent-Type: {ct}\r\n\r\n').encode()
+        out += data
+        out += b"\r\n"
+    out += f"--{boundary}--\r\n".encode()
+    return boundary, bytes(out)
+
+
+def _tmt_asr(url: str, mp3: Path, cfg: dict, dur: float) -> list[dict]:
+    """TMT 计算服务器（192.168.0.27）的异步转写 API。
+
+    流程：
+      1. POST /api/audio/transcribe（Bearer 设备 token，multipart 上传音频）
+      2. 轮询 GET /api/audio/{job_id} 直到 succeeded
+      3. GET /api/jobs/{job_id}/artifacts/transcript.json 拿带时间戳的分段
+
+    实测 60s 音频：提交 → succeeded 约 3 秒（A770 OpenVINO，qwen3-asr-0.6b）。
+    """
+    import json as _json
+    import time as _time
+    from urllib.parse import urlsplit
+
+    opener = _lan_opener()
+    tok = _asr_token(cfg)
+    if not tok:
+        raise RuntimeError("缺少 ASR token（~/.config/jintiexia/tmt.token）")
+    u = urlsplit(url)
+    origin = f"{u.scheme}://{u.netloc}"
+    auth = {"Authorization": f"Bearer {tok}"}
+
+    # 上传（16k 单声道 wav，整段一次传）
+    audio_bytes = mp3.read_bytes()
+    fields = {"language": "auto", "format": "json", "asr_mode": "quality"}
+    boundary, body = _multipart(fields, {"file": ("audio.wav", audio_bytes, "audio/wav")})
+    req = __import__("urllib.request").request.Request(
+        url, data=body, method="POST",
+        headers={**auth, "Content-Type": f"multipart/form-data; boundary={boundary}"})
+    try:
+        resp = opener.open(req, timeout=300)
+        job = _json.loads(resp.read().decode("utf-8", "replace"))
+    except Exception as e:
+        raise RuntimeError(f"提交转写任务失败 {e}")
+    jid = job.get("id")
+    if not jid:
+        raise RuntimeError(f"提交转写任务无 job id：{str(job)[:120]}")
+    common.log(f"[asr] 远程任务已提交 | id={jid} | 大小={len(audio_bytes)/1e6:.1f}MB | 时长={dur:.0f}s")
+
+    # 轮询
+    t0 = _time.time()
+    deadline = t0 + 1800
+    status = ""
+    while _time.time() < deadline:
+        try:
+            r = opener.open(__import__("urllib.request").request.Request(
+                f"{origin}/api/audio/{jid}", headers=auth), timeout=20)
+            d = _json.loads(r.read().decode("utf-8", "replace"))
+        except Exception as e:
+            common.log(f"[asr] 轮询失败（继续）: {e}")
+            _time.sleep(2)
+            continue
+        status = str(d.get("status") or "")
+        prog = float(d.get("progress") or 0)
+        stage = d.get("stage") or d.get("message") or ""
+        _report("running", int(40 + 40 * prog / 100), f"远程转写中 {int(prog)}%")
+        if status in ("succeeded", "done", "completed"):
+            break
+        if status in ("failed", "error", "cancelled", "canceled"):
+            raise RuntimeError(f"远程转写失败：{d.get('error') or d.get('message') or status}")
+        _time.sleep(2)
+    else:
+        raise RuntimeError(f"远程转写超时（{int(_time.time()-t0)}s）")
+
+    # 取分段（带时间戳）
+    cues: list[dict] = []
+    try:
+        r = opener.open(__import__("urllib.request").request.Request(
+            f"{origin}/api/jobs/{jid}/artifacts/transcript.json", headers=auth), timeout=30)
+        art = _json.loads(r.read().decode("utf-8", "replace"))
+        for seg in art.get("segments") or []:
+            txt = str(seg.get("text") or "").strip()
+            if txt:
+                cues.append({"start": _ts(float(seg.get("start") or 0)),
+                             "end": _ts(float(seg.get("end") or 0)), "text": txt})
+    except Exception as e:
+        common.log(f"[asr] 取分段失败，退回整段文本：{e}")
+
+    if not cues:
+        txt = str((d.get("result") or {}).get("text") or "").strip()
+        if txt:
+            cues = [{"start": _ts(0), "end": _ts(dur), "text": txt}]
+
+    common.log(f"[asr] 远程完成 | {len(cues)} 段 | 耗时={_time.time()-t0:.1f}s | 模型={(d.get('result') or {}).get('model')}")
+    return cues
 
 
 def _asr_remote(mp3: Path, cfg: dict, dur: float, platform: str | None) -> list[dict]:
@@ -375,20 +512,27 @@ def _asr_remote(mp3: Path, cfg: dict, dur: float, platform: str | None) -> list[
         left = int(_ASR_COOLDOWN - (now - _ASR_DOWN["at"]))
         raise RuntimeError(f"熔断中（{left}s 后重试）：{_ASR_DOWN['reason']}")
 
-    import urllib.request
+    # 健康检查：走直连（不经系统代理）
     try:
-        urllib.request.urlopen(url.rsplit("/", 1)[0] + "/health", timeout=3).read()
+        hurl = _asr_health_url(url)
+        _lan_opener().open(hurl, timeout=3).read()
         _ASR_DOWN["url"] = ""      # 恢复
     except Exception as e:
         _ASR_DOWN.update({"at": now, "url": url, "reason": str(e)})
         raise RuntimeError(f"健康检查失败 {e}")
+
+    # TMT 计算服务器的异步 API
+    if "/api/audio/transcribe" in url:
+        return _tmt_asr(url, mp3, cfg, dur)
+
+    # 旧 SenseVoice 同步 API（局域网 8799 那套）
     import subprocess, tempfile
     cues, t, step, i = [], 0.0, 1200, 0
     tmp = Path(tempfile.mkdtemp(prefix="jintiexia-asr-"))
     while t < max(dur, 1):
         seg = tmp / f"s{i}.mp3"
         common.ffmpeg("-ss", str(t), "-t", str(step), "-i", str(mp3), "-c", "copy", str(seg))
-        r = subprocess.run([common.which("curl"), "-sS", "-m", "600", "-X", "POST", url,
+        r = subprocess.run([common.which("curl"), "-sS", "-m", "600", "--noproxy", "*", "-X", "POST", url,
                             "-F", f"file=@{seg};type=audio/mpeg", "-F", "language=auto",
                             "-F", "model=sensevoice"], capture_output=True, text=True)
         txt = (json.loads(r.stdout).get("text") or "").strip() if r.returncode == 0 else ""
@@ -486,7 +630,9 @@ def _find_note_by_url(vault: Path, url: str) -> Path | None:
     """
     if not url or not vault.exists():
         return None
-    needle = f'"{url}"'
+    # 用归一化 URL 比较（去掉 buvid/from_spmid 等追踪参数），
+    # 否则同一条视频复制时带不带参数会被当成两条，产生 (1) 重复笔记。
+    want = dedupe.normalize(url)
     try:
         for f in vault.glob("*.md"):
             if f.name.startswith("_") or f.name[:10].count("-") != 2:
@@ -496,7 +642,10 @@ def _find_note_by_url(vault: Path, url: str) -> Path | None:
                     head = fh.read(600)
             except Exception:
                 continue
-            if f"source_url: {needle}" in head:
+            m = re.search(r'source_url:\s*"([^"]*)"', head)
+            if not m:
+                continue
+            if dedupe.normalize(m.group(1)) == want or m.group(1) == url:
                 return f
     except Exception:
         pass
