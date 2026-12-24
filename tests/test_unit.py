@@ -188,5 +188,51 @@ class TestNoteParsing(unittest.TestCase):
             self.assertIn(name, J.TEMPLATES)
 
 
+class TestContentQuality(unittest.TestCase):
+    """内容质量门禁回归测试。
+
+    背景（2026-12-24）：一篇讲 fxtwitter 接口的 X 推文被误判成死链页，
+    因为正文里有一句「拉主页会 404」，旧逻辑只要前 2000 字出现 "404" 就整篇丢弃。
+    """
+
+    def test_x_post_mentioning_404_passes(self):
+        """正文里正常提到 404 的技术分享不应被当成死链页。"""
+        body = (
+            "卧槽！终于可以实现 X 抓帖子自由了\n"
+            "刚把开源免费的 fxtwitter API 12 个接口全实测了一遍\n"
+            "不少人还以为它只能看单条推文，拉主页会 404\n"
+            "其实 v2 接口早就全通了\n" + "正常技术内容，持续输出干货。" * 20
+        )
+        ok, why = J._content_quality(body, {})
+        self.assertTrue(ok, f"被误判：{why}")
+
+    def test_real_dead_page_caught(self):
+        """短页 + 「页面不存在」应被拦下。"""
+        body = (
+            "[ ](/)\n\n[ __ 共创 ](/create)\n\n[ __ PRIME ](/prime)\n\n"
+            + "导航" * 60
+            + "\n\n抱歉，您要查看的页面不存在或已被删除。\n\n回到首页\n"
+        )
+        ok, why = J._content_quality(body, {})
+        self.assertFalse(ok)
+        self.assertIn("死链", why)
+
+    def test_short_404_page_caught(self):
+        body = "404 Not Found\n\n您访问的页面找不到\n回到首页"
+        ok, why = J._content_quality(body, {})
+        self.assertFalse(ok)
+        self.assertIn("死链", why)
+
+    def test_long_article_mentioning_404_passes(self):
+        body = "如何排查网站 404 错误\n\n" + "本文介绍 404 状态码的成因与排查方法。" * 60
+        ok, why = J._content_quality(body, {})
+        self.assertTrue(ok, f"被误判：{why}")
+
+    def test_empty_rejected(self):
+        ok, why = J._content_quality("", {})
+        self.assertFalse(ok)
+        self.assertIn("为空", why)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -113,11 +113,23 @@ _BENIGN_REPEATS = {
 # 短于这个长度的行重复出现，一律不当作复读（多为标签/序号）
 _BENIGN_MAX_LEN = 12
 
-# 死链 / 空页 / 导航残渣的特征词
-DEAD_PAGE_MARKERS = (
+# 死链 / 空页特征
+#
+# 分两档，因为「404」和「Not Found」在技术文章正文里太常见了
+# （例如介绍某个接口「拉主页会 404」），不能一出现就判死链。
+#
+# 强特征：几乎只会出现在「页面已失效」提示里 → 命中即判死链
+_STRONG_DEAD_MARKERS = (
     "页面不存在", "页面已删除", "该页面无法访问", "链接已失效", "内容已删除",
-    "404", "Not Found", "Page not found", "此页面找不到", "无此页面",
+    "此页面找不到", "无此页面", "页面走丢了", "内容找不到了", "页面已失效",
+    "Page not found", "This page could not be found", "404 Not Found",
+    "404 Page Not Found", "The page you requested could not be found",
 )
+# 弱特征：技术内容里常出现，只有页面本身极短（基本只剩错误提示）时才算死链
+_SOFT_DEAD_MARKERS = ("404", "Not Found")
+
+_DEAD_PAGE_MAX_LEN = 2500       # 强特征生效的最长正文
+_SOFT_DEAD_PAGE_MAX_LEN = 200   # 弱特征生效的最长正文（真实 404 页通常几十字）
 
 
 def _content_quality(body: str, rec: dict) -> tuple[bool, str]:
@@ -133,10 +145,21 @@ def _content_quality(body: str, rec: dict) -> tuple[bool, str]:
         return False, "正文为空"
 
     # 1) 死链页
+    #    强特征：短页命中，或长页但出现在开头（标题区）
     head = text[:2000]
-    for m in DEAD_PAGE_MARKERS:
-        if m in head:
+    short = len(text) < _DEAD_PAGE_MAX_LEN
+    for m in _STRONG_DEAD_MARKERS:
+        if m in head and (short or m in text[:120]):
             return False, f"识别为死链/已删除页（命中『{m}』）"
+    #    弱特征：只有极短的页面（基本只剩错误提示）才判死链
+    if len(text) < _SOFT_DEAD_PAGE_MAX_LEN:
+        if re.search(r"(?<!\d)404(?!\d)", head):
+            return False, "识别为死链/已删除页（命中『404』）"
+        for m in _SOFT_DEAD_MARKERS:
+            if m == "404":
+                continue
+            if m in head:
+                return False, f"识别为死链/已删除页（命中『{m}』）"
 
     # 2) 导航残渣：markdown 空链接占比过高
     link_junk = len(re.findall(r"\[\s*\]\([^)]*\)", text))
