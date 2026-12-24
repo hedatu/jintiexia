@@ -21,12 +21,39 @@ import time
 from fetchers_shared import *   # noqa: F401,F403
 
 
+BV_RE = re.compile(r"(BV[0-9A-Za-z]{10,}|av[0-9]+)")
+
+
+def _resolve_bilibili_short(url: str, proxy: str | None) -> str:
+    """B站短链解析。
+
+    b23.tv / bili2233.cn / bili2233.cn 这类短链本身不含 BV 号，直接丢给 yt-dlp
+    会被当成普通网页去抓，撞上 B站反爬的 HTTP 412，最后只拿到 0 字。
+
+    2026-12-11 实测：`bili2233.cn/hNHvCiC` → 302 → `bilibili.com/video/BV18zCdzKEjH`。
+    所以先跟随 302 拿真实地址，再走 Web API。
+    """
+    if BV_RE.search(url):
+        return url
+    try:
+        final = curl(url, proxy, timeout=20, head_only=True, follow=True)
+        if final and isinstance(final, str) and BV_RE.search(final):
+            log(f"[bilibili] 短链解析 {url} → {final.split('?')[0]}")
+            return final
+        log(f"[bilibili] 短链解析失败，目标未含 BV 号：{str(final)[:80]}")
+    except Exception as e:
+        log(f"[bilibili] 短链解析异常：{e}")
+    return url
+
+
 def fetch_bilibili(url: str, cfg: dict) -> dict:
     """有官方/AI 字幕优先；没有就走音轨转写。"""
-    rec = _empty("bilibili", "video", url, url)
     proxy = _proxy(cfg, "bilibili")   # 国内直连
+    # 短链先解析（b23.tv / bili2233.cn 里没有 BV 号）
+    url = _resolve_bilibili_short(url, proxy)
+    rec = _empty("bilibili", "video", url, url)
     # 提取 BV 号
-    m = re.search(r"(BV[0-9A-Za-z]{10,}|av[0-9]+)", url)
+    m = BV_RE.search(url)
     bv = m.group(1) if m else None
     # 先用 Web API 拿标题/简介（yt-dlp 容易被 412）
     if bv:
