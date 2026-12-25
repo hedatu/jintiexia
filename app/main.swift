@@ -290,15 +290,21 @@ final class Model: ObservableObject {
     func reevaluate() {
         let pb = NSPasteboard.general
         let text = pb.string(forType: .string) ?? ""
-        let hasImage = pb.data(forType: .png) != nil || pb.data(forType: .tiff) != nil
+        // 只问「有没有图片类型」，不要用 pb.data(forType:) 真的把图片字节读出来。
+        // 复制图片时剪贴板里可能是「延迟提供」的数据（网页/云盘/聊天软件），
+        // 一读就会逼来源 App 去取图（看起来像剪贴侠在下载/识别）；而且截图
+        // 的 TIFF 动辄 8MB，每次复制都白读一遍。真正要处理时再读（enqueue 里）。
+        let hasImage = pb.availableType(from: [.png, .tiff]) != nil
         let fileURL = pb.string(forType: .fileURL)
         let d = Detector.detect(text: text, hasImage: hasImage, fileURL: fileURL)
 
         detected = d
-        lit = d.platform.lit
-
         // 纯图片（无文字）不弹：截图太频繁，改用 ⌥⌘V
         let isBareImage = (d.platform == .image && text.isEmpty)
+        // 图片不参与无人值守：亮灯只对链接/文本有意义，避免日志里出现「亮灯=true」
+        // 让人误以为复制图片会触发 OCR/下载。
+        let effectiveLit = d.platform.lit && !(mode == .unattended && d.platform == .image)
+        lit = effectiveLit
 
         // 无人值守模式：检测到适配链接立刻自动处理，不需要任何点击
         if mode == .unattended && lit && !isBareImage && !autoRunning {
@@ -339,7 +345,6 @@ final class Model: ObservableObject {
         guard lastClip != lastAutoClip else { return }   // 同一条不重复跑
         autoRunning = true
         autoModeActive = true
-        lastAutoClip = lastClip
         let d = detected
         // 只自动跑自媒体平台；普通网页/未知链接不自动抓（避免误触发）
         guard Detector.isSelfMedia(d.platform) else {
@@ -350,6 +355,7 @@ final class Model: ObservableObject {
             phase = .idle
             return
         }
+        lastAutoClip = lastClip
         logLine("无人值守触发 | 平台=\(d.platform.rawValue) | 目标=\(d.url ?? "(图片)") | 无确认直接入队",
                 level: "AUTO", site: "autoRun")
         // 进入 running：月全食进度会一直显示到处理完成
@@ -605,6 +611,15 @@ final class Model: ObservableObject {
                             self.phase = .failed
                             self.playSound("fail")
                             self.badgeUntil = Date().addingTimeInterval(5.0)
+                            // 关键：5 秒后把阶段复位成 idle。否则 phase 永远停在 .failed，
+                            // sync() 的 visible 判定里 phase == .failed 一直为真 → 徽标常亮不消失。
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 6.0) {
+                                if self.phase == .failed {
+                                    self.phase = .idle
+                                    self.progress = 0
+                                    self.phaseText = ""
+                                }
+                            }
                         }
                         self.notify(title: "剪贴侠 · 失败", body: err)
                         logLine("无人值守失败: " + err)
@@ -1275,7 +1290,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let brief = d.url ?? "(无链接)"
             let mine = Model.shared.mode == .unattended ? "自动模式" : "手动模式"
             let clipLen = NSPasteboard.general.string(forType: .string)?.count ?? 0
-            logLine("剪贴板变化 | 识别=\(d.platform.rawValue) | 亮灯=\(Model.shared.lit) | 模式=\(mine) | 文本长度=\(clipLen) | \(brief)",
+            let note = d.platform == .image ? " | 图片：仅检测，不识别/不下载" : ""
+            logLine("剪贴板变化 | 识别=\(d.platform.rawValue) | 亮灯=\(Model.shared.lit) | 模式=\(mine) | 文本长度=\(clipLen) | \(brief)\(note)",
                     level: "CLIP", site: "tick")
             sync()      // 立刻同步，别等下一轮
             return
