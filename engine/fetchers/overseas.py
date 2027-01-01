@@ -21,6 +21,26 @@ import time
 from fetchers_shared import *   # noqa: F401,F403
 
 
+def _has_audio_stream(src: Path) -> bool:
+    """ffprobe 判断媒体有没有音轨。没有 ffprobe 时退化为 ffmpeg stderr 解析。"""
+    try:
+        pr = which("ffprobe")
+        if pr:
+            r = subprocess.run([pr, "-v", "error", "-select_streams", "a",
+                                "-show_entries", "stream=codec_type", "-of", "csv=p=0",
+                                str(src)], capture_output=True, text=True)
+            return bool((r.stdout or "").strip())
+    except Exception:
+        pass
+    # 没有 ffprobe：用 ffmpeg -i 看 stderr 是否含 Audio:
+    try:
+        r = subprocess.run([which("ffmpeg"), "-i", str(src)],
+                           capture_output=True, text=True)
+        return "Audio:" in (r.stderr or "")
+    except Exception:
+        return True   # 判断不了就当作有音轨，走原路径
+
+
 def fetch_x(url: str, cfg: dict) -> dict:
     """X 帖：解析 master m3u8 取 X 自动字幕（零成本、逐词时间戳）；无字幕再转写。"""
     rec = _empty("x", "video", url, url)
@@ -83,6 +103,15 @@ def fetch_x(url: str, cfg: dict) -> dict:
         src.write_bytes(raw)
     else:
         src = yt_dlp_audio(url, proxy, tmp)
+
+    # GIF / 无声视频：没有音轨，抽音频必然报 "Output file does not contain any stream"。
+    # 这种情况不该整条失败 —— 改按文章走（保留标题+描述，不设 _mp3）。
+    if not _has_audio_stream(src):
+        log("[x] 无音轨（GIF/无声），按文章处理")
+        rec["kind"] = "article"
+        rec["_meta"]["source"] = "x-no-audio"
+        return rec
+
     rec["_mp3"] = str(_to_mp3(src, tmp))
     return rec
 

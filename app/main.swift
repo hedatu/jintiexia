@@ -223,11 +223,25 @@ enum Detector {
         return false
     }
 
+    /// B站 URL 是否指向「一条内容」而不是首页/空间/搜索。
+    static func isBilibiliContent(_ url: String) -> Bool {
+        let low = url.lowercased()
+        if low.contains("b23.tv") || low.contains("bili2233.cn") { return true }
+        if hit(re(#"(BV[0-9A-Za-z]{10,}|av[0-9]+|/video/)"#), url) { return true }
+        if low.contains("/opus/") || low.contains("/read/") || low.contains("/live/")
+            || low.contains("t.bilibili.com") { return true }
+        return false
+    }
+
     static func classify(_ url: String) -> Platform {
         if isPrivateURL(url) { return .none }      // 局域网/本机：一律不认
         if hit(imageRE, url) { return .image }
         if hit(videoFileRE, url) { return .video }
-        for (p, r) in rules where hit(r, url) { return p }
+        for (p, r) in rules where hit(r, url) {
+            // B站只认真正的视频/专栏等 URL，首页/空间/搜索不算（否则无人值守必失败）
+            if p == .bilibili && !isBilibiliContent(url) { return .article }
+            return p
+        }
         return .article
     }
 

@@ -109,6 +109,24 @@ def host_of(url: str) -> str:
         return ""
 
 
+def _is_bilibili_content(url: str) -> bool:
+    """B站 URL 是否指向「一条内容」（视频/动态/专栏/直播）而不是首页/空间/搜索。
+
+    首页、个人空间、搜索页这些没有可抓内容，误判成 bilibili 会进无人值守队列然后必然失败。
+    """
+    low = url.lower()
+    # 短链：b23.tv / bili2233.cn（后面解析 302 才知道有没有内容）
+    if "b23.tv" in low or "bili2233.cn" in low or "bili2233.cn" in low:
+        return True
+    # 有 BV 号或 av 号 → 视频内容
+    if re.search(r"(BV[0-9A-Za-z]{10,}|av[0-9]+|/video/)", url):
+        return True
+    # 动态 / 专栏 / 直播
+    if "/opus/" in low or "/read/" in low or "/live/" in low or "t.bilibili.com" in low:
+        return True
+    return False
+
+
 def platform_of(url: str) -> str:
     """返回平台名；识别不到返回 generic，本机/局域网地址返回 private。"""
     if not url:
@@ -123,6 +141,9 @@ def platform_of(url: str) -> str:
         return "localmedia" if url.startswith("file://") else "videofile"
     for name, pat in RULES:
         if pat.search(url):
+            # B站只认真正的视频/专栏等 URL，首页/空间/搜索不算（否则无人值守必失败）
+            if name == "bilibili" and not _is_bilibili_content(url):
+                return "generic"
             return name
     return "generic"
 
