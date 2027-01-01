@@ -58,9 +58,18 @@ def main():
         "StandardOutPath": str(ROOT / "queue.out.log"),
         "StandardErrorPath": str(ROOT / "queue.err.log"),
     }
+    # 每天 03:30 清理旧账（queue/日志/临时目录/去重库），跑完自己退出
+    hk_plist = {
+        "Label": "local.jintiexia.housekeeping",
+        "ProgramArguments": ["/usr/bin/python3", str(ROOT / "engine" / "housekeeping.py")],
+        "StartCalendarInterval": {"Hour": 3, "Minute": 30},
+        "StandardOutPath": str(ROOT / "housekeeping.out.log"),
+        "StandardErrorPath": str(ROOT / "housekeeping.err.log"),
+    }
     for name, data in [("local.jintiexia.app.plist", app_plist),
                        ("local.jintiexia.sync.plist", sync_plist),
-                       ("local.jintiexia.queue.plist", queue_plist)]:
+                       ("local.jintiexia.queue.plist", queue_plist),
+                       ("local.jintiexia.housekeeping.plist", hk_plist)]:
         p = la / name
         with open(p, "wb") as f:
             plistlib.dump(data, f)

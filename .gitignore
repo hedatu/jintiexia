@@ -16,6 +16,8 @@ sync.out.log
 sync.err.log
 launchd.out.log
 launchd.err.log
+housekeeping.out.log
+housekeeping.err.log
 queue.json
 queue_status.json
 later.json

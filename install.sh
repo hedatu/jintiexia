@@ -11,7 +11,7 @@ if [ ! -f "$ROOT/engine/config.json" ]; then
   exit 1
 fi
 
-for L in local.jintiexia.app local.jintiexia.sync local.jintiexia.queue; do
+for L in local.jintiexia.app local.jintiexia.sync local.jintiexia.queue local.jintiexia.housekeeping; do
   launchctl unload "$HOME/Library/LaunchAgents/$L.plist" 2>/dev/null || true
 done
 pkill -f "剪贴侠.app/Contents/MacOS" 2>/dev/null || true
@@ -26,6 +26,7 @@ mkdir -p "$HOME/Library/Mobile Documents/com~apple~CloudDocs/剪贴侠-Done"
 launchctl load -w "$HOME/Library/LaunchAgents/local.jintiexia.app.plist"
 launchctl load -w "$HOME/Library/LaunchAgents/local.jintiexia.sync.plist"
 launchctl load -w "$HOME/Library/LaunchAgents/local.jintiexia.queue.plist"
+launchctl load -w "$HOME/Library/LaunchAgents/local.jintiexia.housekeeping.plist"
 sleep 2
 
 if pgrep -f "剪贴侠.app/Contents/MacOS/剪贴侠" >/dev/null; then
